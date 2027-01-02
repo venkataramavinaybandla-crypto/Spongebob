@@ -94,6 +94,37 @@ def render_twin_csv(
     writer.writerow(
         [
             "section",
+            "target",
+            "predicted_rtt_ms",
+            "predicted_label",
+            "measured_rtt_ms",
+            "measured_label",
+            "error_pct",
+            "estimate_incomplete",
+        ]
+    )
+    cmp = twin.comparison
+    err_cell = (
+        "not comparable"
+        if cmp.error_label == "not comparable"
+        else _fmt_opt_pct(cmp.error_pct)
+    )
+    writer.writerow(
+        [
+            "summary",
+            _escape_csv_cell(twin.target),
+            f"{cmp.predicted_rtt_ms:.2f}",
+            _escape_csv_cell(cmp.predicted_label),
+            _escape_csv_cell(_fmt_opt_ms(cmp.measured_rtt_ms)),
+            _escape_csv_cell(cmp.measured_label),
+            _escape_csv_cell(err_cell),
+            str(twin.estimate_incomplete),
+        ]
+    )
+    writer.writerow([])
+    writer.writerow(
+        [
+            "section",
             "hop_number",
             "hop_name",
             "ip",
@@ -272,7 +303,7 @@ def render_twin_html(
         f'<div class="card">Perm Lost <span class="tag">SIMULATED</span><br><strong>{s.permanently_lost}</strong></div>'
         f'<div class="card">Predicted RTT <span class="tag">{_esc(cmp.predicted_label)}</span><br><strong>{_esc(_fmt_opt_ms(cmp.predicted_rtt_ms))} ms</strong></div>'
         f'<div class="card">Measured RTT <span class="tag">{_esc(cmp.measured_label)}</span><br><strong>{_esc(_fmt_opt_ms(cmp.measured_rtt_ms))} ms</strong></div>'
-        f'<div class="card">Error (%)<br><strong>{_esc(_fmt_opt_pct(cmp.error_pct))}</strong></div>'
+        f'<div class="card">Error (%)<br><strong>{_esc("not comparable" if cmp.error_label == "not comparable" else _fmt_opt_pct(cmp.error_pct))}</strong></div>'
         "</div>"
         "<section><h2>Hop Funnel &amp; Link Delays</h2>"
         "<table><thead><tr><th>#</th><th>IP</th><th>PTR</th><th>Status</th>"

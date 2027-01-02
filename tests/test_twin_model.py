@@ -123,7 +123,8 @@ def test_build_twin_noisy_google_fixture_and_incomplete_flag() -> None:
     assert twin.comparison.error_ms == pytest.approx(-3.0)
     assert twin.comparison.error_pct == pytest.approx(-15.0)
 
-    # Incomplete trace (destination not reached) marks estimate incomplete
+    # Incomplete trace (destination not reached) marks estimate incomplete,
+    # labels prediction "partial path", and reports % error as "not comparable"
     inc_trace = TraceResult(
         target="google.com",
         resolved_ip=dest_ip,
@@ -134,9 +135,14 @@ def test_build_twin_noisy_google_fixture_and_incomplete_flag() -> None:
         status="incomplete",
         message="incomplete",
     )
-    inc_twin = build_twin_from_trace(inc_trace)
+    inc_twin = build_twin_from_trace(inc_trace, measured_rtt_ms=45.0)
     assert inc_twin.estimate_incomplete is True
     assert inc_twin.incomplete_trace is True
+    assert "partial path" in inc_twin.comparison.predicted_label
+    assert inc_twin.comparison.error_label == "not comparable"
+    assert inc_twin.comparison.error_pct is None
+    assert inc_twin.comparison.error_ms is None
+    assert inc_twin.comparison.measured_rtt_ms == pytest.approx(45.0)
 
 
 def test_run_what_if_single_hop_delay_and_loss_same_seed() -> None:

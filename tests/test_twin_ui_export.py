@@ -171,3 +171,39 @@ def test_cli_twin_demo_and_exports(tmp_path: Path, capsys: pytest.CaptureFixture
     assert "What-If" in out
     assert csv_out.is_file()
     assert html_out.is_file()
+
+
+@pytest.mark.asyncio
+async def test_incomplete_trace_shows_partial_path_and_not_comparable_in_ui_and_exports() -> None:
+    inc_trace = TraceResult(
+        target="partial.test",
+        resolved_ip="192.0.2.99",
+        hops=(
+            TraceHop(1, "192.168.1.1", None, (2.0, 2.0, 2.0), 2.0, "replied"),
+            TraceHop(2, "10.0.0.1", None, (12.0, 12.0, 12.0), 12.0, "replied"),
+        ),
+        reached_destination=False,
+        incomplete=True,
+        platform="test",
+        status="incomplete",
+        message="destination not reached",
+    )
+    twin = build_twin_from_trace(inc_trace, measured_rtt_ms=40.0)
+    flow = Flow(packet_count=4, interval_ms=10.0, size_bytes=64)
+    journey = simulate_journeys(flow, twin.sim_hops, seed=1)
+
+    csv_text = render_twin_csv(twin, journey)
+    assert "partial path" in csv_text
+    assert "not comparable" in csv_text
+
+    html_text = render_twin_html(twin, journey)
+    assert "partial path" in html_text
+    assert "not comparable" in html_text
+
+    app = SimulatorApp()
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.push_screen(TwinScreen(twin=twin, flow=flow))
+        await pilot.pause()
+        banner = str(app.screen.query_one("#twin-banner", Static).render())
+        assert "partial path" in banner
+        assert "not comparable" in banner

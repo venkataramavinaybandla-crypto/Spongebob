@@ -178,7 +178,11 @@ class TwinScreen(Screen[None]):
         s = run.summary
         cmp = self.twin.comparison
         meas = f"{cmp.measured_rtt_ms:.1f}" if cmp.measured_rtt_ms is not None else "unavailable"
-        err = f"{cmp.error_pct:+.1f}%" if cmp.error_pct is not None else "unavailable"
+        err = (
+            "not comparable"
+            if cmp.error_label == "not comparable"
+            else (f"{cmp.error_pct:+.1f}%" if cmp.error_pct is not None else "unavailable")
+        )
         wi_tag = f" | WI:{self.what_if.change_desc}" if self.what_if is not None else ""
         rt_tag = "ON" if self.retransmit else "OFF"
         inc_tag = " [INCOMPLETE]" if self.twin.estimate_incomplete else ""

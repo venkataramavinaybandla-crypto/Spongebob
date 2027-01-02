@@ -45,10 +45,11 @@ class RttComparison:
     measured_rtt_ms: float | None
     error_ms: float | None
     error_pct: float | None
-    predicted_label: Literal["ESTIMATED (calibrated from trace)"] = (
-        "ESTIMATED (calibrated from trace)"
-    )
+    predicted_label: Literal[
+        "ESTIMATED (calibrated from trace)", "ESTIMATED (partial path)"
+    ] = "ESTIMATED (calibrated from trace)"
     measured_label: Literal["MEASURED", "unavailable"] = "unavailable"
+    error_label: Literal["comparable", "not comparable", "unavailable"] = "unavailable"
 
 
 @dataclass(frozen=True)
@@ -88,15 +89,32 @@ class WhatIfResult:
 def compare_predicted_vs_measured(
     predicted_rtt_ms: float,
     measured_rtt_ms: float | None,
+    *,
+    incomplete: bool = False,
 ) -> RttComparison:
     """Compare predicted end-to-end RTT against a separate measurement without hiding error."""
+    pred_label: Literal["ESTIMATED (calibrated from trace)", "ESTIMATED (partial path)"] = (
+        "ESTIMATED (partial path)" if incomplete else "ESTIMATED (calibrated from trace)"
+    )
+    if incomplete:
+        return RttComparison(
+            predicted_rtt_ms=predicted_rtt_ms,
+            measured_rtt_ms=measured_rtt_ms,
+            error_ms=None,
+            error_pct=None,
+            predicted_label=pred_label,
+            measured_label="MEASURED" if measured_rtt_ms is not None else "unavailable",
+            error_label="not comparable",
+        )
     if measured_rtt_ms is None:
         return RttComparison(
             predicted_rtt_ms=predicted_rtt_ms,
             measured_rtt_ms=None,
             error_ms=None,
             error_pct=None,
+            predicted_label=pred_label,
             measured_label="unavailable",
+            error_label="unavailable",
         )
     err_ms = predicted_rtt_ms - measured_rtt_ms
     err_pct = (err_ms / measured_rtt_ms * 100.0) if measured_rtt_ms > 0.0 else None
@@ -105,7 +123,9 @@ def compare_predicted_vs_measured(
         measured_rtt_ms=measured_rtt_ms,
         error_ms=err_ms,
         error_pct=err_pct,
+        predicted_label=pred_label,
         measured_label="MEASURED",
+        error_label="comparable" if err_pct is not None else "unavailable",
     )
 
 
@@ -205,8 +225,10 @@ def build_twin_from_trace(
         sim_hops.append(sim_hop)
 
     predicted_rtt = 2.0 * sum(h.delay_ms for h in sim_hops)
-    comparison = compare_predicted_vs_measured(predicted_rtt, measured_rtt_ms)
     incomplete = bool(trace.incomplete or not trace.reached_destination)
+    comparison = compare_predicted_vs_measured(
+        predicted_rtt, measured_rtt_ms, incomplete=incomplete
+    )
 
     return TwinModel(
         target=trace.target,

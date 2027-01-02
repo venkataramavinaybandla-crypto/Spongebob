@@ -417,9 +417,13 @@ def _twin_cmd(args: argparse.Namespace) -> int:
         )
         measured_rtt: float | None = 44.0
     else:
+        from spongebob.diagnose.probes import resolve_ip
+
+        resolved_target = asyncio.run(resolve_ip(args.host, timeout_ms=1000.0))
+        trace_target = resolved_target or args.host
         try:
             trace = trace_path(
-                args.host,
+                trace_target,
                 max_hops=args.max_hops,
                 hop_timeout_ms=args.hop_timeout_ms,
                 overall_timeout_s=args.overall_timeout_s,
@@ -432,9 +436,16 @@ def _twin_cmd(args: argparse.Namespace) -> int:
         if args.measure and trace.status in ("ok", "incomplete"):
             from spongebob.diagnose import probe_tcp
 
+            measure_target = trace.resolved_ip or trace_target
             try:
                 samples = asyncio.run(
-                    probe_tcp(args.host, port=args.port, count=5, interval_ms=200.0, timeout_ms=1000.0)
+                    probe_tcp(
+                        measure_target,
+                        port=args.port,
+                        count=5,
+                        interval_ms=200.0,
+                        timeout_ms=1000.0,
+                    )
                 )
             except KeyboardInterrupt:
                 print("\nAborted.")
@@ -477,7 +488,11 @@ def _twin_cmd(args: argparse.Namespace) -> int:
     s = journey.summary
     cmp = twin.comparison
     meas_str = f"{cmp.measured_rtt_ms:.2f} ms" if cmp.measured_rtt_ms is not None else "unavailable"
-    err_str = f"{cmp.error_pct:+.2f}%" if cmp.error_pct is not None else "unavailable"
+    err_str = (
+        "not comparable"
+        if cmp.error_label == "not comparable"
+        else (f"{cmp.error_pct:+.2f}%" if cmp.error_pct is not None else "unavailable")
+    )
     print(f"Network Twin: {twin.target} [trace={trace.status}] (location=unavailable)")
     if twin.estimate_incomplete:
         print("Estimate status: INCOMPLETE (destination not reached).")
