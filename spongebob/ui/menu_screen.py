@@ -17,6 +17,7 @@ class MenuScreen(Screen[None]):
         Binding("s", "open_simulate", "Simulate"),
         Binding("v", "open_visualize", "Visualize"),
         Binding("d", "open_diagnose", "Diagnose"),
+        Binding("t", "open_twin", "Twin"),
         Binding("p", "open_settings", "Plugins/Settings"),
         Binding("n", "toggle_narrator", "Narrator On/Off"),
         Binding("q", "quit_app", "Quit"),
@@ -85,6 +86,7 @@ class MenuScreen(Screen[None]):
                     yield Button("[S]  Simulate   (Delay, Jitter, Loss)", id="btn-simulate", variant="primary")
                     yield Button("[V]  Visualize  (Live Pipe Replay)", id="btn-visualize")
                     yield Button("[D]  Diagnose   (Live Target Probe)", id="btn-diagnose")
+                    yield Button("[T]  Twin       (Path Trace & Journey)", id="btn-twin")
                     yield Button("[P]  Plugins & Settings", id="btn-settings")
                     yield Button("[N]  Settings: Narrator ON", id="btn-narrator-toggle")
                     yield Button("[Q]  Quit", id="btn-quit", variant="error")
@@ -132,6 +134,8 @@ class MenuScreen(Screen[None]):
             self.action_open_visualize()
         elif btn_id == "btn-diagnose":
             self.action_open_diagnose()
+        elif btn_id == "btn-twin":
+            self.action_open_twin()
         elif btn_id == "btn-settings":
             self.action_open_settings()
         elif btn_id == "btn-narrator-toggle":
@@ -151,6 +155,9 @@ class MenuScreen(Screen[None]):
 
     def action_open_diagnose(self) -> None:
         self.app.open_diagnose()  # type: ignore[attr-defined]
+
+    def action_open_twin(self) -> None:
+        self.app.open_twin()  # type: ignore[attr-defined]
 
     def action_open_settings(self) -> None:
         self.app.open_settings()  # type: ignore[attr-defined]

@@ -176,3 +176,103 @@ async def test_probe_dns_ok_error_and_timeout() -> None:
         to_samples = await probe_dns("slow.invalid", count=2, interval_ms=100, timeout_ms=100)
     assert len(to_samples) == 2
     assert all(s.outcome == "timeout" and s.rtt_ms is None for s in to_samples)
+
+
+def test_diagnose_mod_ctrl_c_during_probing_exits_130_no_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def interrupted_probe(**_kwargs: object) -> list[Sample]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("spongebob.diagnose.__main__.probe_tcp", interrupted_probe)
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+
+    exit_code = diagnose_main(["127.0.0.1", "--port", "8000", "--count", "5"])
+    captured = capsys.readouterr()
+
+    assert exit_code == 130
+    assert "Aborted." in captured.out
+    assert "Traceback" not in captured.err
+
+
+def test_diagnose_mod_all_timeouts_prints_closed_port_hint(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    all_to = [
+        Sample(seq=0, sent_at_ms=0.0, rtt_ms=None, outcome="timeout"),
+        Sample(seq=1, sent_at_ms=200.0, rtt_ms=None, outcome="timeout"),
+    ]
+    monkeypatch.setattr("spongebob.diagnose.__main__.probe_tcp", AsyncMock(return_value=all_to))
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+
+    exit_code = diagnose_main(["127.0.0.1", "--port", "8000", "--count", "2"])
+    out = capsys.readouterr().out
+
+    assert exit_code == 0
+    assert "closed or filtered" in out
+    assert "--timeout-ms 5000" in out
+
+
+@pytest.mark.asyncio
+async def test_probe_tcp_resolves_dns_once_outside_timed_window() -> None:
+    loop = asyncio.get_running_loop()
+    resolve_calls: list[tuple[object, ...]] = []
+    open_hosts: list[str] = []
+
+    async def slow_getaddrinfo(host: object, port: object, **_kwargs: object) -> list[object]:
+        resolve_calls.append((host, port))
+        await asyncio.sleep(0.15)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", int(port)))]  # type: ignore[arg-type]
+
+    class _DummyWriter:
+        def close(self) -> None:
+            pass
+
+        async def wait_closed(self) -> None:
+            pass
+
+    async def fast_open(host: str, _port: int) -> tuple[object, _DummyWriter]:
+        open_hosts.append(host)
+        return object(), _DummyWriter()
+
+    with (
+        patch.object(loop, "getaddrinfo", side_effect=slow_getaddrinfo),
+        patch("spongebob.diagnose.probes.asyncio.open_connection", side_effect=fast_open),
+    ):
+        samples = await probe_tcp(
+            host="example.test",
+            port=443,
+            count=3,
+            interval_ms=100,
+            timeout_ms=1000,
+        )
+
+    assert len(resolve_calls) == 1
+    assert open_hosts == ["127.0.0.1", "127.0.0.1", "127.0.0.1"]
+    assert len(samples) == 3
+    assert all(s.outcome == "ok" and s.rtt_ms is not None and s.rtt_ms < 100.0 for s in samples)
+
+
+@pytest.mark.asyncio
+async def test_probe_tcp_dns_error_resolves_once_and_early_aborts() -> None:
+    loop = asyncio.get_running_loop()
+    calls = 0
+
+    async def failing_getaddrinfo(*_args: object, **_kwargs: object) -> list[object]:
+        nonlocal calls
+        calls += 1
+        raise socket.gaierror("Name or service not known")
+
+    with patch.object(loop, "getaddrinfo", side_effect=failing_getaddrinfo):
+        samples = await probe_tcp(
+            host="nonexistent.invalid",
+            port=443,
+            count=10,
+            interval_ms=100,
+            timeout_ms=1000,
+        )
+
+    assert calls == 1
+    assert len(samples) == 3
+    assert [s.seq for s in samples] == [0, 1, 2]
+    assert all(s.outcome == "dns_error" and s.rtt_ms is None for s in samples)

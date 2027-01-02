@@ -15,6 +15,7 @@ from spongebob.ui.diagnose_screen import DiagnoseScreen
 from spongebob.ui.menu_screen import MenuScreen
 from spongebob.ui.settings_screen import SettingsScreen
 from spongebob.ui.simulate_screen import SimulateScreen
+from spongebob.ui.twin_screen import TwinScreen
 from spongebob.ui.visualize_screen import VisualizeScreen
 
 
@@ -59,6 +60,27 @@ class SimulatorApp(App[None]):
 
     def open_settings(self) -> None:
         self.push_screen(SettingsScreen())
+
+    def open_twin(self) -> None:
+        from spongebob.twin import TraceHop, TraceResult, build_twin_from_trace
+
+        sample_trace = TraceResult(
+            target="demo.local",
+            resolved_ip="192.0.2.10",
+            hops=(
+                TraceHop(1, "192.168.1.1", None, (0.5, 0.5, 1.0), 0.5, "replied"),
+                TraceHop(2, "10.10.0.1", None, (10.0, 12.0, 14.0), 12.0, "replied"),
+                TraceHop(3, None, None, (), None, "no reply"),
+                TraceHop(4, "192.0.2.10", None, (30.0, 32.0, 34.0), 32.0, "replied"),
+            ),
+            reached_destination=True,
+            incomplete=False,
+            platform="demo",
+            status="ok",
+            message="Loaded offline sample path (no live trace run).",
+        )
+        twin = build_twin_from_trace(sample_trace, measured_rtt_ms=None)
+        self.push_screen(TwinScreen(twin=twin, flow=Flow(packet_count=20, interval_ms=10.0, size_bytes=64)))
 
     def open_visualize(self) -> None:
         if self.last_run is None:

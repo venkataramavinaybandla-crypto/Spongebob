@@ -305,3 +305,42 @@ def test_analyzer_rtt_multi_segment_uses_per_segment_arrivals() -> None:
     assert "dns" not in loss_by_hop2
     assert loss_by_hop2["tcp:127.0.0.1:8000"].severity == "critical"
     assert loss_by_hop2["tcp:127.0.0.1:8000"].value == pytest.approx(10.0)
+
+
+def test_cli_diagnose_ctrl_c_during_probing_exits_130_no_traceback(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    async def interrupted_probe(*_args: object, **_kwargs: object) -> list[Sample]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("spongebob.diagnose.probe_tcp", interrupted_probe)
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+
+    rc = cli_main(["diagnose", "127.0.0.1", "--port", "8000", "--count", "5", "--interval-ms", "100"])
+    captured = capsys.readouterr()
+
+    assert rc == 130
+    assert "Aborted." in captured.out
+    assert "Traceback" not in captured.err
+
+
+def test_cli_diagnose_all_timeouts_prints_closed_port_hint(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    all_to = [
+        Sample(seq=0, sent_at_ms=0.0, rtt_ms=None, outcome="timeout"),
+        Sample(seq=1, sent_at_ms=200.0, rtt_ms=None, outcome="timeout"),
+    ]
+
+    async def timeout_probe(*_args: object, **_kwargs: object) -> list[Sample]:
+        return all_to
+
+    monkeypatch.setattr("spongebob.diagnose.probe_tcp", timeout_probe)
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+
+    rc = cli_main(["diagnose", "127.0.0.1", "--port", "8000", "--count", "2", "--interval-ms", "100"])
+    out = capsys.readouterr().out
+
+    assert rc == 0
+    assert "closed or filtered" in out
+    assert "--timeout-ms 5000" in out

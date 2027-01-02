@@ -93,6 +93,32 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Validate and list data-only plugins inside a directory.",
     )
     plugins_p.add_argument("dir", help="Path to plugin folder or directory of plugin folders")
+
+    twin_p = subparsers.add_parser(
+        "twin",
+        help="Trace a path (or run offline demo), build a Network Twin, run what-if, and export.",
+    )
+    twin_sub = twin_p.add_subparsers(dest="twin_cmd", required=True)
+    for sub_name in ("demo", "trace"):
+        tp = twin_sub.add_parser(sub_name)
+        if sub_name == "trace":
+            tp.add_argument("host", help="Single target hostname or IP to trace")
+            tp.add_argument("--max-hops", type=int, default=30)
+            tp.add_argument("--hop-timeout-ms", type=int, default=1000)
+            tp.add_argument("--overall-timeout-s", type=float, default=35.0)
+            tp.add_argument("--no-rdns", action="store_true", help="Skip reverse DNS lookups")
+            tp.add_argument("--measure", action="store_true", help="Run separate TCP RTT measurement")
+            tp.add_argument("--port", type=int, default=443)
+        tp.add_argument("--packets", type=int, default=20)
+        tp.add_argument("--seed", type=int, default=42)
+        tp.add_argument("--retransmit", action="store_true")
+        tp.add_argument("--max-retries", type=int, default=3)
+        tp.add_argument("--what-if-hop", type=int, default=None, help="1-based hop index to modify")
+        tp.add_argument("--what-if-delay", type=float, default=None)
+        tp.add_argument("--what-if-loss", type=float, default=None)
+        tp.add_argument("--export-csv", default=None)
+        tp.add_argument("--export-html", default=None)
+        tp.add_argument("--force", action="store_true")
     return parser
 
 
@@ -144,7 +170,11 @@ def _run_diagnose(args: argparse.Namespace) -> int:
         )
         return results
 
-    results = asyncio.run(_run_all())
+    try:
+        results = asyncio.run(_run_all())
+    except KeyboardInterrupt:
+        print("\nAborted.")
+        return 130
     adapted = samples_to_events(results)
     metrics = measure(adapted.events, packet_size_bytes=adapted.size_bytes)
     findings = analyze(adapted.events, adapted.path, latency_kind=adapted.latency_kind)
@@ -193,6 +223,12 @@ def _run_diagnose(args: argparse.Namespace) -> int:
         for seg, err_samples in adapted.errors.items():
             outcomes = ", ".join(sorted({s.outcome for s in err_samples}))
             print(f"Errors on {seg}: {len(err_samples)} ({outcomes})")
+
+    all_samples = [s for seg_samples in results.values() for s in seg_samples]
+    if all_samples and all(s.outcome == "timeout" for s in all_samples):
+        print(
+            "Hint: Every probe timed out; the port may be closed or filtered. Retry with --timeout-ms 5000."
+        )
 
     export_target = getattr(args, "export", None)
     export_dl_fmt = getattr(args, "export_downloads", None)
@@ -351,6 +387,137 @@ def _plugins_cmd(args: argparse.Namespace) -> int:
     return 0
 
 
+def _twin_cmd(args: argparse.Namespace) -> int:
+    from spongebob.engine import Flow, simulate_journeys
+    from spongebob.export import export_twin_report, render_twin_csv, render_twin_html
+    from spongebob.twin import (
+        TraceHop,
+        TraceResult,
+        build_twin_from_trace,
+        run_what_if,
+        trace_path,
+    )
+
+    if args.twin_cmd == "demo":
+        trace = TraceResult(
+            target="demo.local",
+            resolved_ip="192.0.2.10",
+            hops=(
+                TraceHop(1, "192.168.1.1", None, (0.5, 0.5, 1.0), 0.5, "replied"),
+                TraceHop(2, "10.10.0.1", None, (10.0, 12.0, 14.0), 12.0, "replied"),
+                TraceHop(3, None, None, (), None, "no reply"),
+                TraceHop(4, "172.16.0.5", None, (26.0, 28.0, 30.0), 28.0, "replied"),
+                TraceHop(5, "192.0.2.10", None, (40.0, 42.0, 44.0), 42.0, "replied"),
+            ),
+            reached_destination=True,
+            incomplete=False,
+            platform="demo",
+            status="ok",
+            message="Offline demo trace (no live network).",
+        )
+        measured_rtt: float | None = 44.0
+    else:
+        try:
+            trace = trace_path(
+                args.host,
+                max_hops=args.max_hops,
+                hop_timeout_ms=args.hop_timeout_ms,
+                overall_timeout_s=args.overall_timeout_s,
+                reverse_dns=not bool(args.no_rdns),
+            )
+        except (TypeError, ValueError) as exc:
+            print(f"Invalid trace arguments: {exc}", file=sys.stderr)
+            return 2
+        measured_rtt = None
+        if args.measure and trace.status in ("ok", "incomplete"):
+            from spongebob.diagnose import probe_tcp
+
+            try:
+                samples = asyncio.run(
+                    probe_tcp(args.host, port=args.port, count=5, interval_ms=200.0, timeout_ms=1000.0)
+                )
+            except KeyboardInterrupt:
+                print("\nAborted.")
+                return 130
+            rtts = [s.rtt_ms for s in samples if s.rtt_ms is not None]
+            measured_rtt = (sum(rtts) / len(rtts)) if rtts else None
+
+    if not trace.hops:
+        print(f"Trace {trace.status}: {trace.message}")
+        return 1 if trace.status in ("unavailable", "error", "timeout") else 0
+
+    twin = build_twin_from_trace(trace, measured_rtt_ms=measured_rtt)
+    flow = Flow(packet_count=args.packets, interval_ms=10.0, size_bytes=64)
+    journey = simulate_journeys(
+        flow,
+        twin.sim_hops,
+        seed=args.seed,
+        round_trip=True,
+        retransmit=bool(args.retransmit),
+        max_retries=args.max_retries,
+    )
+
+    what_if = None
+    if args.what_if_hop is not None:
+        try:
+            what_if = run_what_if(
+                twin,
+                flow,
+                hop_index=args.what_if_hop - 1,
+                new_delay_ms=args.what_if_delay,
+                new_loss_pct=args.what_if_loss,
+                seed=args.seed,
+                retransmit=bool(args.retransmit),
+                max_retries=args.max_retries,
+            )
+        except (IndexError, ValueError, TypeError) as exc:
+            print(f"Invalid what-if arguments: {exc}", file=sys.stderr)
+            return 2
+
+    s = journey.summary
+    cmp = twin.comparison
+    meas_str = f"{cmp.measured_rtt_ms:.2f} ms" if cmp.measured_rtt_ms is not None else "unavailable"
+    err_str = f"{cmp.error_pct:+.2f}%" if cmp.error_pct is not None else "unavailable"
+    print(f"Network Twin: {twin.target} [trace={trace.status}] (location=unavailable)")
+    print(
+        f"Summary [SIMULATED]: hops={s.hop_count} orig={s.original_packets} "
+        f"retries={s.retries} delivered={s.delivered} permanently_lost={s.permanently_lost}"
+    )
+    print(
+        f"RTT: predicted={cmp.predicted_rtt_ms:.2f} ms [ESTIMATED] "
+        f"measured={meas_str} [{cmp.measured_label}] error={err_str}"
+    )
+    if what_if is not None:
+        print(
+            f"What-If [SIMULATED] hop={what_if.hop_name} ({what_if.change_desc}): "
+            f"delta_delivered={what_if.delta_delivered:+d} "
+            f"delta_lost={what_if.delta_permanently_lost:+d} "
+            f"delta_retries={what_if.delta_retries:+d}"
+        )
+
+    try:
+        if args.export_csv:
+            out_csv = export_twin_report(
+                render_twin_csv(twin, journey, what_if),
+                args.export_csv,
+                allowed_exts=(".csv",),
+                force=bool(args.force),
+            )
+            print(f"Exported CSV: {out_csv}")
+        if args.export_html:
+            out_html = export_twin_report(
+                render_twin_html(twin, journey, what_if),
+                args.export_html,
+                allowed_exts=(".html",),
+                force=bool(args.force),
+            )
+            print(f"Exported HTML: {out_html}")
+    except (ValueError, FileNotFoundError, FileExistsError, OSError) as exc:
+        print(f"Export failed: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for Spongebob (Network Impairment Simulator)."""
     parser = _build_parser()
@@ -364,6 +531,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _list_scenarios_cmd()
     if args.command == "plugins":
         return _plugins_cmd(args)
+    if args.command == "twin":
+        return _twin_cmd(args)
 
     from spongebob.ui.app import SimulatorApp
 

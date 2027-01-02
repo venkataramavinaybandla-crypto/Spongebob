@@ -69,12 +69,37 @@ async def probe_tcp(
         count, interval_ms, timeout_ms
     )
     timeout_s = valid_timeout / 1000.0
+    loop = asyncio.get_running_loop()
+
+    resolve_error: Outcome | None = None
+    connect_host = target
+    try:
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(target, valid_port, type=socket.SOCK_STREAM),
+            timeout=timeout_s,
+        )
+        if not infos:
+            resolve_error = "dns_error"
+        else:
+            connect_host = str(infos[0][4][0])
+    except (TimeoutError, asyncio.TimeoutError):
+        resolve_error = "timeout"
+    except socket.gaierror:
+        resolve_error = "dns_error"
+    except OSError:
+        resolve_error = "unreachable"
+
+    if resolve_error is not None:
+        async def _resolve_failed() -> tuple[Outcome, float | None]:
+            return resolve_error, None
+
+        return await _run_probe_loop(valid_count, valid_interval, _resolve_failed)
 
     async def _once() -> tuple[Outcome, float | None]:
         t0 = time.monotonic()
         try:
             _reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(target, valid_port),
+                asyncio.open_connection(connect_host, valid_port),
                 timeout=timeout_s,
             )
             rtt_ms = (time.monotonic() - t0) * 1000.0
@@ -127,3 +152,37 @@ async def probe_dns(
             return "unreachable", None
 
     return await _run_probe_loop(valid_count, valid_interval, _once)
+
+
+async def resolve_ptr(ip: str, timeout_ms: float = 500.0) -> str | None:
+    """Resolve reverse DNS PTR hostname for a single IP with a bounded timeout."""
+    target = validate_target(ip, "ip")
+    timeout_s = max(0.05, float(timeout_ms) / 1000.0)
+    loop = asyncio.get_running_loop()
+
+    def _lookup() -> str | None:
+        try:
+            host, _ = socket.getnameinfo((target, 0), socket.NI_NAMEREQD)
+            return host if host and host != target else None
+        except OSError:
+            return None
+
+    try:
+        return await asyncio.wait_for(loop.run_in_executor(None, _lookup), timeout=timeout_s)
+    except (TimeoutError, asyncio.TimeoutError, OSError):
+        return None
+
+
+async def resolve_ip(host: str, timeout_ms: float = 1000.0) -> str | None:
+    """Resolve a hostname or IP literal to a single IP string with a bounded timeout."""
+    target = validate_target(host, "host")
+    timeout_s = max(0.05, float(timeout_ms) / 1000.0)
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(target, None, type=socket.SOCK_STREAM),
+            timeout=timeout_s,
+        )
+        return str(infos[0][4][0]) if infos else None
+    except (TimeoutError, asyncio.TimeoutError, socket.gaierror, OSError):
+        return None

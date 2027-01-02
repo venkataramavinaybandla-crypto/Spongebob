@@ -1,3 +1,17 @@
+from .journey import (
+    MAX_JOURNEY_HOPS,
+    MAX_RETRIES_LIMIT,
+    MIN_JOURNEY_HOPS,
+    AttemptOutcome,
+    Direction,
+    HopDirectionStats,
+    HopOutcome,
+    JourneyResult,
+    JourneySummary,
+    PacketHopRecord,
+    PacketJourney,
+    simulate_journeys,
+)
 from .models import (
     DropReason,
     Event,
@@ -12,15 +26,27 @@ from .models import (
 from .simulator import Simulator, simulate
 
 __all__ = [
+    "AttemptOutcome",
+    "Direction",
     "DropReason",
     "Event",
     "EventType",
     "Flow",
     "Hop",
+    "HopDirectionStats",
+    "HopOutcome",
     "JitterModel",
+    "JourneyResult",
+    "JourneySummary",
     "LossModel",
+    "MAX_JOURNEY_HOPS",
+    "MAX_RETRIES_LIMIT",
+    "MIN_JOURNEY_HOPS",
     "Packet",
+    "PacketHopRecord",
+    "PacketJourney",
     "Simulator",
     "default_path",
     "simulate",
+    "simulate_journeys",
 ]

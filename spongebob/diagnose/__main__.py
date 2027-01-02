@@ -67,6 +67,10 @@ def format_summary(samples: list[Sample], requested_count: int) -> str:
     lines.append(
         "Note: RTT is round-trip time; TCP connect timeouts approximate packet loss and are not exact loss."
     )
+    if samples and all(s.outcome == "timeout" for s in samples):
+        lines.append(
+            "Hint: Every probe timed out; the port may be closed or filtered. Retry with --timeout-ms 5000."
+        )
     return "\n".join(lines)
 
 
@@ -94,15 +98,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Aborted.")
         return 0
 
-    samples = asyncio.run(
-        probe_tcp(
-            host=host,
-            port=port,
-            count=count,
-            interval_ms=interval_ms,
-            timeout_ms=timeout_ms,
+    try:
+        samples = asyncio.run(
+            probe_tcp(
+                host=host,
+                port=port,
+                count=count,
+                interval_ms=interval_ms,
+                timeout_ms=timeout_ms,
+            )
         )
-    )
+    except KeyboardInterrupt:
+        print("\nAborted.")
+        return 130
     print(format_summary(samples, count))
     return 0
 
