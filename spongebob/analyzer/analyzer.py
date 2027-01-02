@@ -77,11 +77,14 @@ def analyze(
     delays_by_hop: dict[str, list[float]] = defaultdict(list)
     depths_by_hop: dict[str, list[int]] = defaultdict(list)
     drops_by_hop: dict[str, list[Event]] = defaultdict(list)
+    delivered_by_hop: dict[str, int] = defaultdict(int)
 
     for event in event_list:
         if event.hop is None:
             continue
         if event.type in ("packet_delayed", "packet_delivered"):
+            if event.type == "packet_delivered":
+                delivered_by_hop[event.hop] += 1
             if event.delay_ms is not None:
                 delays_by_hop[event.hop].append(event.delay_ms)
             if event.queue_depth is not None:
@@ -144,9 +147,10 @@ def analyze(
     for hop in path_list:
         hop_drops = drops_by_hop.get(hop.name, [])
         drop_count = len(hop_drops)
+        hop_arrivals = delivered_by_hop.get(hop.name, 0) + drop_count if is_rtt else arrivals
 
-        if arrivals > 0:
-            loss_pct = (drop_count / arrivals) * 100.0
+        if hop_arrivals > 0:
+            loss_pct = (drop_count / hop_arrivals) * 100.0
             if loss_pct > t_loss["critical"]:
                 findings.append(
                     Finding("PACKET_LOSS", "critical", hop.name, loss_pct, t_loss["critical"])

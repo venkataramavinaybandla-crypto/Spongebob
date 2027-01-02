@@ -250,3 +250,58 @@ def test_cli_no_args_opens_menu_app(monkeypatch: pytest.MonkeyPatch) -> None:
     rc = cli_main([])
     assert rc == 0
     assert ran is True
+
+
+def test_analyzer_rtt_multi_segment_uses_per_segment_arrivals() -> None:
+    dns_samples = [
+        Sample(
+            seq=i,
+            sent_at_ms=i * 200.0,
+            rtt_ms=None if i < 2 else 10.0,
+            outcome="timeout" if i < 2 else "ok",
+        )
+        for i in range(20)
+    ]
+    tcp_samples = [
+        Sample(
+            seq=i,
+            sent_at_ms=4000.0 + i * 200.0,
+            rtt_ms=None if i == 0 else 50.0,
+            outcome="timeout" if i == 0 else "ok",
+        )
+        for i in range(20)
+    ]
+    adapted = samples_to_events({"dns": dns_samples, "tcp:127.0.0.1:8000": tcp_samples})
+    findings = analyze(adapted.events, adapted.path, latency_kind="rtt")
+    loss_by_hop = {f.hop: f for f in findings if f.code == "PACKET_LOSS"}
+
+    # DNS: 2/20 = 10.0% -> critical (> 5.0)
+    assert "dns" in loss_by_hop
+    assert loss_by_hop["dns"].severity == "critical"
+    assert loss_by_hop["dns"].value == pytest.approx(10.0)
+
+    # TCP: 1/20 = 5.0% -> exact boundary warn (not critical, since threshold is > 5.0)
+    assert "tcp:127.0.0.1:8000" in loss_by_hop
+    assert loss_by_hop["tcp:127.0.0.1:8000"].severity == "warn"
+    assert loss_by_hop["tcp:127.0.0.1:8000"].value == pytest.approx(5.0)
+
+    # Also verify downstream segment is unaffected when upstream has 0% loss
+    ok_dns = [Sample(seq=i, sent_at_ms=i * 200.0, rtt_ms=10.0, outcome="ok") for i in range(20)]
+    lossy_tcp = [
+        Sample(
+            seq=i,
+            sent_at_ms=4000.0 + i * 200.0,
+            rtt_ms=None if i < 2 else 50.0,
+            outcome="timeout" if i < 2 else "ok",
+        )
+        for i in range(20)
+    ]
+    adapted2 = samples_to_events({"dns": ok_dns, "tcp:127.0.0.1:8000": lossy_tcp})
+    loss_by_hop2 = {
+        f.hop: f
+        for f in analyze(adapted2.events, adapted2.path, latency_kind="rtt")
+        if f.code == "PACKET_LOSS"
+    }
+    assert "dns" not in loss_by_hop2
+    assert loss_by_hop2["tcp:127.0.0.1:8000"].severity == "critical"
+    assert loss_by_hop2["tcp:127.0.0.1:8000"].value == pytest.approx(10.0)

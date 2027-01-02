@@ -10,12 +10,13 @@ import pytest
 
 from spongebob import __version__
 from spongebob.__main__ import main as cli_main
+from spongebob.analyzer import Finding, analyze
 from spongebob.diagnose import Sample, samples_to_events
-from spongebob.engine import Flow, Hop, simulate
-from spongebob.export import ExportPayload, export_report
+from spongebob.engine import Event, Flow, Hop, simulate
+from spongebob.export import ExportPayload, export_report, render_markdown
 from spongebob.meter import measure
 from spongebob.narrator import MASCOT_NAME, narrate
-from spongebob.scenarios import load_builtin_scenario, run_scenario
+from spongebob.scenarios import Scenario, load_builtin_scenario, run_scenario
 
 
 def test_json_export_matches_meter_and_events_flag(tmp_path: Path) -> None:
@@ -207,3 +208,122 @@ def test_diagnose_cli_export_still_requires_consent(
     rc = cli_main(["diagnose", "127.0.0.1", "--count", "2", "--interval-ms", "100", "--export", str(out_file)])
     assert rc == 0
     assert not out_file.exists()
+
+
+def test_markdown_configured_loss_gilbert_and_boundary() -> None:
+    # Steady-state Gilbert-Elliott: pi_bad = 0.1 / (0.1 + 0.5) = 1/6 -> 16.67%
+    burst_hop = Hop(
+        name="bursty",
+        delay_ms=10.0,
+        loss_model="gilbert",
+        p_good_to_bad=0.1,
+        p_bad_to_good=0.5,
+        loss_good=0.0,
+        loss_bad=100.0,
+    )
+    sc = Scenario(
+        name="Gilbert Test",
+        description="desc",
+        flow=Flow(packet_count=200, interval_ms=10.0, size_bytes=64),
+        hops=(burst_hop,),
+        seed=42,
+    )
+    ev = simulate(sc.flow, sc.hops, seed=sc.seed)
+    md = render_markdown(
+        ExportPayload(
+            source="simulation",
+            metrics=measure(ev, packet_size_bytes=sc.flow.size_bytes),
+            findings=analyze(ev, sc.hops),
+            events=ev,
+            scenario=sc,
+        )
+    )
+    assert "| LOSS | 16.67% |" in md
+
+    # Zero transition probability boundary: stays in initial good state -> loss_good (2.50%)
+    static_good_hop = Hop(
+        name="static_good",
+        delay_ms=5.0,
+        loss_model="gilbert",
+        p_good_to_bad=0.0,
+        p_bad_to_good=0.0,
+        loss_good=2.5,
+        loss_bad=100.0,
+    )
+    sc_zero = Scenario(
+        name="Gilbert Zero",
+        description="desc",
+        flow=Flow(packet_count=20, interval_ms=10.0, size_bytes=64),
+        hops=(static_good_hop,),
+        seed=1,
+    )
+    ev_zero = simulate(sc_zero.flow, sc_zero.hops, seed=sc_zero.seed)
+    md_zero = render_markdown(
+        ExportPayload(
+            source="simulation",
+            metrics=measure(ev_zero, packet_size_bytes=sc_zero.flow.size_bytes),
+            findings=analyze(ev_zero, sc_zero.hops),
+            events=ev_zero,
+            scenario=sc_zero,
+        )
+    )
+    assert "| LOSS | 2.50% |" in md_zero
+
+    # Combined random (10%) + gilbert (16.6667%): survive = 0.9 * (5/6) = 0.75 -> 25.00%
+    mixed_sc = Scenario(
+        name="Mixed",
+        description="desc",
+        flow=Flow(packet_count=20, interval_ms=10.0, size_bytes=64),
+        hops=(Hop(name="rand", loss_pct=10.0), burst_hop),
+        seed=1,
+    )
+    ev_mixed = simulate(mixed_sc.flow, mixed_sc.hops, seed=mixed_sc.seed)
+    md_mixed = render_markdown(
+        ExportPayload(
+            source="simulation",
+            metrics=measure(ev_mixed, packet_size_bytes=mixed_sc.flow.size_bytes),
+            findings=analyze(ev_mixed, mixed_sc.hops),
+            events=ev_mixed,
+            scenario=mixed_sc,
+        )
+    )
+    assert "| LOSS | 25.00% |" in md_mixed
+
+
+def test_markdown_findings_format_value_threshold_exact_boundaries() -> None:
+    # Build real events hitting exact boundaries:
+    # - BURST_LOSS warn (3 consecutive drops == 3.0)
+    # - BURST_LOSS critical (8 consecutive drops == 8.0)
+    # - BANDWIDTH_CHOKE warn (1 queue_full drop out of 25 packets -> 4.0% <= 5.0%, threshold=1.0)
+    path = [Hop(name="edge", delay_ms=0.0)]
+    events: list[Event] = []
+    for seq in range(25):
+        events.append(Event("packet_sent", seq, seq * 10.0, None))
+        if seq == 0:
+            events.append(Event("packet_dropped", seq, seq * 10.0, "edge", reason="queue_full"))
+        else:
+            events.append(
+                Event("packet_delivered", seq, seq * 10.0, "edge", delay_ms=0.0, total_latency_ms=0.0)
+            )
+    findings = analyze(events, path)
+    bw_warn = [f for f in findings if f.code == "BANDWIDTH_CHOKE" and f.severity == "warn"]
+    assert len(bw_warn) == 1 and bw_warn[0].value == 1.0 and bw_warn[0].threshold == 1.0
+
+    extra_findings = [
+        Finding("BURST_LOSS", "warn", "edge", 3.0, 3.0),
+        Finding("BURST_LOSS", "critical", "edge", 8.0, 8.0),
+        *bw_warn,
+    ]
+    md = render_markdown(
+        ExportPayload(
+            source="simulation",
+            metrics=measure(events),
+            findings=extra_findings,
+            events=events,
+        )
+    )
+    findings_section = md.split("## Findings", 1)[1].split("## ", 1)[0]
+    assert " > " not in findings_section
+    assert "- **[WARN] BURST_LOSS** (edge): value=3.00 (threshold=3.00)" in findings_section
+    assert "- **[CRITICAL] BURST_LOSS** (edge): value=8.00 (threshold=8.00)" in findings_section
+    assert "- **[WARN] BANDWIDTH_CHOKE** (edge): value=1.00 (threshold=1.00)" in findings_section

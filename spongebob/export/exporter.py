@@ -232,7 +232,16 @@ def render_markdown(payload: ExportPayload) -> str:
         cfg_jitter = max(h.jitter_ms for h in payload.scenario.hops)
         survive = 1.0
         for h in payload.scenario.hops:
-            survive *= 1.0 - (h.loss_pct / 100.0)
+            if h.loss_model == "gilbert":
+                trans_sum = h.p_good_to_bad + h.p_bad_to_good
+                if trans_sum > 0.0:
+                    pi_bad = h.p_good_to_bad / trans_sum
+                    hop_loss_pct = (1.0 - pi_bad) * h.loss_good + pi_bad * h.loss_bad
+                else:
+                    hop_loss_pct = h.loss_good
+            else:
+                hop_loss_pct = h.loss_pct
+            survive *= 1.0 - (hop_loss_pct / 100.0)
         cfg_loss = (1.0 - survive) * 100.0
 
         meas_delay = f"{m.latency_ms.avg:.2f} ms" if m.latency_ms is not None else "n/a"
@@ -276,7 +285,7 @@ def render_markdown(payload: ExportPayload) -> str:
             hop_label = f.hop if f.hop is not None else "path"
             lines.append(
                 f"- **[{f.severity.upper()}] {f.code}** ({hop_label}): "
-                f"{f.value:.2f} > {f.threshold:.2f}"
+                f"value={f.value:.2f} (threshold={f.threshold:.2f})"
             )
     else:
         lines.append("- None.")
