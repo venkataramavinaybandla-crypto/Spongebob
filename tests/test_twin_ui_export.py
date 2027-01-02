@@ -105,8 +105,16 @@ async def test_twin_screen_80x24_interactions_and_exports(tmp_path: Path) -> Non
 
         banner = str(screen.query_one("#twin-banner", Static).render())
         assert "SIMULATED" in banner
-        assert "EST" in banner
+        assert "calibrated from trace" in banner
         assert "unavailable" in banner
+
+        # Verify literal bracket tags are preserved on Button labels (not stripped as markup)
+        from textual.widgets import Button
+        assert "[W] What-If" in screen.query_one("#btn-twin-whatif", Button).label.plain
+        assert "[R] Retry" in screen.query_one("#btn-twin-retry", Button).label.plain
+        assert "[C] CSV" in screen.query_one("#btn-twin-csv", Button).label.plain
+        assert "[H] HTML" in screen.query_one("#btn-twin-html", Button).label.plain
+        assert "[GAP]" in screen.query_one("#twin-hop-2", Button).label.plain
 
         # Click What-If to introduce 25% loss on hop 0, then click hop 0 to view lost packets
         await pilot.click("#btn-twin-whatif")

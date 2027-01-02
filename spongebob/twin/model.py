@@ -26,6 +26,7 @@ class TwinHop:
     hostname: str | None
     status: Literal["replied", "no reply"]
     measured_median_rtt_ms: float | None
+    cumulative_rtt_ms: float | None
     raw_delta_ms: float | None
     estimated_delay_ms: float | None
     negative_delta: bool
@@ -38,13 +39,15 @@ class TwinHop:
 
 @dataclass(frozen=True)
 class RttComparison:
-    """Honest comparison between predicted RTT (ESTIMATED) and separately measured RTT (MEASURED)."""
+    """Honest comparison between trace-calibrated predicted RTT and separately measured RTT."""
 
     predicted_rtt_ms: float
     measured_rtt_ms: float | None
     error_ms: float | None
     error_pct: float | None
-    predicted_label: Literal["ESTIMATED"] = "ESTIMATED"
+    predicted_label: Literal["ESTIMATED (calibrated from trace)"] = (
+        "ESTIMATED (calibrated from trace)"
+    )
     measured_label: Literal["MEASURED", "unavailable"] = "unavailable"
 
 
@@ -59,9 +62,10 @@ class TwinModel:
     has_gaps: bool
     has_negative_deltas: bool
     incomplete_trace: bool
+    estimate_incomplete: bool
     trace_status: str
     trace_message: str
-    label: Literal["ESTIMATED"] = "ESTIMATED"
+    label: Literal["ESTIMATED (calibrated from trace)"] = "ESTIMATED (calibrated from trace)"
 
 
 @dataclass(frozen=True)
@@ -110,18 +114,34 @@ def build_twin_from_trace(
     *,
     measured_rtt_ms: float | None = None,
 ) -> TwinModel:
-    """Construct a TwinModel using link_delay = max(0, (median_i - median_prev) / 2)."""
+    """Construct a TwinModel using monotone suffix-min cumulative RTTs.
+
+    For each replying hop, cumulative_rtt = min(median_rtt of this hop and all later
+    replying hops). Link one-way delay = (cumulative_rtt - prev_cumulative_rtt) / 2.
+    Raw negative deltas and gaps are preserved as explicit flags. Never tunes to
+    measured_rtt_ms.
+    """
     if not trace.hops:
         raise ValueError("Cannot build Network Twin from a trace with zero hops.")
 
+    # Precompute backward suffix minimum of median RTT across replying hops
+    suffix_min: list[float | None] = [None] * len(trace.hops)
+    running_min: float | None = None
+    for idx in range(len(trace.hops) - 1, -1, -1):
+        th = trace.hops[idx]
+        if th.status != "no reply" and th.median_rtt_ms is not None:
+            running_min = th.median_rtt_ms if running_min is None else min(running_min, th.median_rtt_ms)
+            suffix_min[idx] = running_min
+
     twin_hops: list[TwinHop] = []
     sim_hops: list[Hop] = []
-    prev_median: float | None = None
+    prev_raw_median: float | None = None
+    prev_cumulative: float = 0.0
     saw_gap = False
     has_gaps = False
     has_negative = False
 
-    for th in trace.hops:
+    for idx, th in enumerate(trace.hops):
         if th.status == "no reply" or th.median_rtt_ms is None:
             saw_gap = True
             has_gaps = True
@@ -135,6 +155,7 @@ def build_twin_from_trace(
                     hostname=None,
                     status="no reply",
                     measured_median_rtt_ms=None,
+                    cumulative_rtt_ms=None,
                     raw_delta_ms=None,
                     estimated_delay_ms=None,
                     negative_delta=False,
@@ -147,15 +168,18 @@ def build_twin_from_trace(
             sim_hops.append(sim_hop)
             continue
 
-        base = 0.0 if prev_median is None else prev_median
-        raw_delta = (th.median_rtt_ms - base) / 2.0
+        cum_rtt = suffix_min[idx]
+        assert cum_rtt is not None
+        raw_base = 0.0 if prev_raw_median is None else prev_raw_median
+        raw_delta = (th.median_rtt_ms - raw_base) / 2.0
         negative = raw_delta < 0.0
         if negative:
             has_negative = True
-        est_delay = max(0.0, raw_delta)
+        est_delay = max(0.0, (cum_rtt - prev_cumulative) / 2.0)
+        prev_cumulative = cum_rtt
+        prev_raw_median = th.median_rtt_ms
         gap_before = saw_gap
         saw_gap = False
-        prev_median = th.median_rtt_ms
 
         hop_label = th.hostname or th.ip or f"hop{th.hop_number}"
         hop_name = f"hop{th.hop_number}:{hop_label}"
@@ -168,6 +192,7 @@ def build_twin_from_trace(
                 hostname=th.hostname,
                 status="replied",
                 measured_median_rtt_ms=th.median_rtt_ms,
+                cumulative_rtt_ms=cum_rtt,
                 raw_delta_ms=raw_delta,
                 estimated_delay_ms=est_delay,
                 negative_delta=negative,
@@ -181,6 +206,7 @@ def build_twin_from_trace(
 
     predicted_rtt = 2.0 * sum(h.delay_ms for h in sim_hops)
     comparison = compare_predicted_vs_measured(predicted_rtt, measured_rtt_ms)
+    incomplete = bool(trace.incomplete or not trace.reached_destination)
 
     return TwinModel(
         target=trace.target,
@@ -189,7 +215,8 @@ def build_twin_from_trace(
         comparison=comparison,
         has_gaps=has_gaps,
         has_negative_deltas=has_negative,
-        incomplete_trace=trace.incomplete,
+        incomplete_trace=incomplete,
+        estimate_incomplete=incomplete,
         trace_status=trace.status,
         trace_message=trace.message,
     )

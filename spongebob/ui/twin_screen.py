@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from rich.markup import escape as markup_escape
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Static
 
@@ -158,10 +158,10 @@ class TwinScreen(Screen[None]):
                     for p_idx, j in enumerate(self.journey.journeys):
                         yield Button("", id=f"twin-pkt-{p_idx}", classes="twin-row")
         with Horizontal(id="twin-actions"):
-            yield Button(markup_escape("[W] What-If"), id="btn-twin-whatif", classes="twin-act")
-            yield Button(markup_escape("[R] Retry"), id="btn-twin-retry", classes="twin-act")
-            yield Button(markup_escape("[C] CSV"), id="btn-twin-csv", classes="twin-act")
-            yield Button(markup_escape("[H] HTML"), id="btn-twin-html", classes="twin-act")
+            yield Button(Content("[W] What-If"), id="btn-twin-whatif", classes="twin-act")
+            yield Button(Content("[R] Retry"), id="btn-twin-retry", classes="twin-act")
+            yield Button(Content("[C] CSV"), id="btn-twin-csv", classes="twin-act")
+            yield Button(Content("[H] HTML"), id="btn-twin-html", classes="twin-act")
             yield Static("", id="twin-msg", markup=False)
         yield Footer()
 
@@ -181,11 +181,12 @@ class TwinScreen(Screen[None]):
         err = f"{cmp.error_pct:+.1f}%" if cmp.error_pct is not None else "unavailable"
         wi_tag = f" | WI:{self.what_if.change_desc}" if self.what_if is not None else ""
         rt_tag = "ON" if self.retransmit else "OFF"
+        inc_tag = " [INCOMPLETE]" if self.twin.estimate_incomplete else ""
         banner = (
             f"{self.twin.target} | hops={s.hop_count} orig={s.original_packets} "
-            f"ret={s.retries} del={s.delivered} lost={s.permanently_lost} [SIMULATED]\n"
-            f"pred={cmp.predicted_rtt_ms:.1f}ms[EST] meas={meas}[{cmp.measured_label}] "
-            f"err={err} retry={rt_tag}{wi_tag}"
+            f"ret={s.retries} del={s.delivered} lost={s.permanently_lost} [SIMULATED]{inc_tag}\n"
+            f"pred={cmp.predicted_rtt_ms:.1f}ms[{cmp.predicted_label}] "
+            f"meas={meas}[{cmp.measured_label}] err={err} retry={rt_tag}{wi_tag}"
         )
         self.query_one("#twin-banner", Static).update(banner)
 
@@ -196,7 +197,7 @@ class TwinScreen(Screen[None]):
             flag = " [GAP]" if th.status == "no reply" else (" [NEG]" if th.negative_delta else "")
             d_txt = f"{th.estimated_delay_ms:.1f}ms" if th.estimated_delay_ms is not None else "no reply"
             label = f"{th.hop_number}.{(th.ip or 'no-reply')[:15]} {d_txt} {edf}{flag}"
-            self.query_one(f"#twin-hop-{idx}", Button).label = markup_escape(label)
+            self.query_one(f"#twin-hop-{idx}", Button).label = Content(label)
 
         self._refresh_packet_buttons(run)
         self.query_one("#twin-msg", Static).update(self._status_note)
@@ -211,9 +212,9 @@ class TwinScreen(Screen[None]):
             tag = "OK" if j.outcome == "delivered" else f"DROP@{j.drop_hop or '?'}"
             label = f"#{j.seq} A{j.attempt} {tag} {j.total_time_ms:.1f}ms"
             if p_idx < len(existing):
-                existing[p_idx].label = label
+                existing[p_idx].label = Content(label)
             else:
-                pane.mount(Button(label, id=f"twin-pkt-{p_idx}", classes="twin-row"))
+                pane.mount(Button(Content(label), id=f"twin-pkt-{p_idx}", classes="twin-row"))
 
     def _show_hop_drops(self, hop_idx: int) -> None:
         self.selected_hop_index = hop_idx

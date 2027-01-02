@@ -479,12 +479,14 @@ def _twin_cmd(args: argparse.Namespace) -> int:
     meas_str = f"{cmp.measured_rtt_ms:.2f} ms" if cmp.measured_rtt_ms is not None else "unavailable"
     err_str = f"{cmp.error_pct:+.2f}%" if cmp.error_pct is not None else "unavailable"
     print(f"Network Twin: {twin.target} [trace={trace.status}] (location=unavailable)")
+    if twin.estimate_incomplete:
+        print("Estimate status: INCOMPLETE (destination not reached).")
     print(
         f"Summary [SIMULATED]: hops={s.hop_count} orig={s.original_packets} "
         f"retries={s.retries} delivered={s.delivered} permanently_lost={s.permanently_lost}"
     )
     print(
-        f"RTT: predicted={cmp.predicted_rtt_ms:.2f} ms [ESTIMATED] "
+        f"RTT: predicted={cmp.predicted_rtt_ms:.2f} ms [{cmp.predicted_label}] "
         f"measured={meas_str} [{cmp.measured_label}] error={err_str}"
     )
     if what_if is not None:

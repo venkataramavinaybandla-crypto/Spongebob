@@ -235,8 +235,8 @@ def render_twin_html(
         )
 
     incomplete_banner = (
-        '<div class="warn-box">Trace incomplete: destination not reached.</div>'
-        if twin.incomplete_trace
+        '<div class="warn-box">Estimate incomplete: destination not reached.</div>'
+        if twin.estimate_incomplete
         else ""
     )
 
